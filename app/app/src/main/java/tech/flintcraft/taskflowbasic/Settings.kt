@@ -17,6 +17,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -31,8 +32,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import java.time.DayOfWeek
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.util.Locale
 
 private val clockFormat = DateTimeFormatter.ofPattern("h:mm a")
 
@@ -47,9 +51,12 @@ fun SettingsScreen(
     onDayStart: (Int) -> Unit,
     showNotDone: Boolean,
     onShowNotDone: (Boolean) -> Unit,
+    weekStart: DayOfWeek,
+    onWeekStart: (DayOfWeek) -> Unit,
     onBack: () -> Unit,
 ) {
     var picking by remember { mutableStateOf(false) }
+    var pickingWeekStart by remember { mutableStateOf(false) }
     BackHandler(onBack = onBack)
 
     Scaffold(
@@ -90,6 +97,25 @@ fun SettingsScreen(
             }
             HorizontalDivider()
             Row(
+                modifier = Modifier.fillMaxWidth().clickable { pickingWeekStart = true }.padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 16.dp)) {
+                    Text("Week starts on", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "The earlier days of this week each get a page. Older days are in History, a week at a time.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    text = dayName(weekStart),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            HorizontalDivider()
+            Row(
                 modifier = Modifier.fillMaxWidth().clickable { onShowNotDone(!showNotDone) }.padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -122,4 +148,32 @@ fun SettingsScreen(
             dismissButton = { TextButton(onClick = { picking = false }) { Text("Cancel") } },
         )
     }
+
+    if (pickingWeekStart) {
+        AlertDialog(
+            onDismissRequest = { pickingWeekStart = false },
+            title = { Text("Week starts on") },
+            text = {
+                Column {
+                    // Tapping a day saves it and closes the list.
+                    DayOfWeek.entries.forEach { day ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                onWeekStart(day)
+                                pickingWeekStart = false
+                            },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = day == weekStart, onClick = null, modifier = Modifier.padding(12.dp))
+                            Text(dayName(day), style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { pickingWeekStart = false }) { Text("Cancel") } },
+        )
+    }
 }
+
+private fun dayName(day: DayOfWeek): String = day.getDisplayName(TextStyle.FULL, Locale.getDefault())

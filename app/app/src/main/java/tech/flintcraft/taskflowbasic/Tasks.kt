@@ -8,6 +8,7 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.ktx.firestore
 import com.google.firebase.ktx.Firebase
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -119,6 +120,21 @@ class TaskStore(uid: String) {
 
     fun setShowNotDone(show: Boolean) {
         settings.set(mapOf("showNotDoneOnPastDays" to show), SetOptions.merge())
+    }
+
+    /**
+     * Calls [onChange] with the day the week starts on, now and after every change. Monday unless
+     * changed. Stored as a number: 1 is Monday, through to 7 for Sunday.
+     */
+    fun listenWeekStart(onChange: (DayOfWeek) -> Unit): ListenerRegistration =
+        settings.addSnapshotListener { snapshot, _ ->
+            if (snapshot == null) return@addSnapshotListener
+            val number = snapshot.getLong("weekStartDay")?.toInt() ?: 1
+            onChange(DayOfWeek.of(number.coerceIn(1, 7)))
+        }
+
+    fun setWeekStart(day: DayOfWeek) {
+        settings.set(mapOf("weekStartDay" to day.value), SetOptions.merge())
     }
 
     private fun toTask(doc: DocumentSnapshot): Task {

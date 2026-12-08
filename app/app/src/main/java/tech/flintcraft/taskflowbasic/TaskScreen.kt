@@ -133,10 +133,17 @@ fun TaskScreen(user: FirebaseUser) {
     val todayKey = today.toString()
     val yesterdayKey = today.minusDays(1).toString()
 
-    // The pages left of Today cover the earlier days of this week (it starts on Monday). Yesterday
-    // always has a page, even on a Monday.
-    val monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-    val weekStart = minOf(monday, today.minusDays(1))
+    // The day the week starts on, from Settings (Monday unless changed).
+    var weekStartDay by remember { mutableStateOf(DayOfWeek.MONDAY) }
+    DisposableEffect(store) {
+        val registration = store.listenWeekStart { weekStartDay = it }
+        onDispose { registration.remove() }
+    }
+
+    // The pages left of Today cover the earlier days of this week. Yesterday always has a page,
+    // even on the week's first day.
+    val weekBegan = today.with(TemporalAdjusters.previousOrSame(weekStartDay))
+    val weekStart = minOf(weekBegan, today.minusDays(1))
     val weekStartKey = weekStart.toString()
 
     // Only what those pages and the four lists need is loaded: everything not yet done, and what was
@@ -174,7 +181,7 @@ fun TaskScreen(user: FirebaseUser) {
 
     // The week History is showing: 1 is last week, 2 the week before, and so on.
     var weeksBack by remember { mutableStateOf(1) }
-    val historyFrom = monday.minusWeeks(weeksBack.toLong())
+    val historyFrom = weekBegan.minusWeeks(weeksBack.toLong())
     val historyTo = minOf(historyFrom.plusDays(6), weekStart.minusDays(1))
     // Set further down, once the pages exist: a week is only fetched while History is on screen.
     var viewingHistory by remember { mutableStateOf(false) }
@@ -223,6 +230,8 @@ fun TaskScreen(user: FirebaseUser) {
             onDayStart = { store.setDayStart(it) },
             showNotDone = showNotDone,
             onShowNotDone = { store.setShowNotDone(it) },
+            weekStart = weekStartDay,
+            onWeekStart = { store.setWeekStart(it) },
             onBack = { showSettings = false },
         )
         return
