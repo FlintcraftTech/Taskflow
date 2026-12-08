@@ -1,0 +1,16 @@
+{
+  "name": "taskflow-basic-mcp",
+  "description": "The MCP server that lets Claude read and change Taskflow Basic tasks.",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "engines": {
+    "node": "22"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.20.0",
+    "firebase-admin": "^13.0.0",
+    "firebase-functions": "^6.4.0",
+    "zod": "^3.25.0"
+  }
+}

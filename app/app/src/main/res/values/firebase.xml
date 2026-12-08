@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app's connection to its Firebase project: the same values a google-services.json file
+     carries. They identify the project; they are not passwords. -->
+<resources>
+    <string name="google_app_id" translatable="false">1:423099811321:android:6571a9b6185d18f40ba928</string>
+    <string name="google_api_key" translatable="false">AIzaSyBzoymck88vpCZpKbSWOSjFS4Mgnlmebgc</string>
+    <string name="project_id" translatable="false">taskflow-basic-69b6ff</string>
+    <string name="default_web_client_id" translatable="false">423099811321-9onr3ni1431fpd4ggbnat04vhtpaaful.apps.googleusercontent.com</string>
+</resources>

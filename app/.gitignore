@@ -1,0 +1,12 @@
+*.iml
+.gradle
+.kotlin
+.idea
+/build
+local.properties
+*.jks
+*.keystore
+node_modules/
+.env
+.firebase/
+*.log
