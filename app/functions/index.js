@@ -167,7 +167,8 @@ function buildServer() {
   server.registerTool(
     "set_task_done",
     {
-      description: "Tick a task as done, or untick it.",
+      description:
+        "Tick a task as done, or untick it. Ticking a task's last subtask still to do ticks the task too, and unticking a subtask of a ticked task unticks the task.",
       inputSchema: {
         id: z.string().describe("The task's id, from list_tasks."),
         done: z.boolean().default(true).describe("True to tick, false to untick."),
@@ -176,8 +177,25 @@ function buildServer() {
     async ({ id, done }) => {
       const task = await findTask(id);
       if (!task) return failure(`No task has the id ${id}. Call list_tasks for the current ids.`);
-      await tasks().doc(id).update({ done, doneDay: done ? await currentDay() : null });
-      return text(`${done ? "Ticked" : "Unticked"} "${task.title}".`);
+      const today = await currentDay();
+      await tasks().doc(id).update({ done, doneDay: done ? today : null });
+      let also = "";
+      // Same rule as the app: ticking the last subtask still to do ticks its task, and unticking a
+      // subtask of a ticked task unticks the task. A parent with endDay is only a record of past days.
+      const over = task.parent ? await findTask(task.parent) : null;
+      if (over && !over.endDay) {
+        if (done && !over.done) {
+          const under = await tasks().where("parent", "==", over.id).get();
+          if (under.docs.every((doc) => doc.id === id || doc.get("done"))) {
+            await tasks().doc(over.id).update({ done: true, doneDay: today });
+            also = ` That was its last subtask, so "${over.title}" is ticked too.`;
+          }
+        } else if (!done && over.done) {
+          await tasks().doc(over.id).update({ done: false, doneDay: null });
+          also = ` "${over.title}" is unticked too, as it has a subtask still to do.`;
+        }
+      }
+      return text(`${done ? "Ticked" : "Unticked"} "${task.title}".${also}`);
     },
   );
 
