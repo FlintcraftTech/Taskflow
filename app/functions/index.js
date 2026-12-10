@@ -26,15 +26,18 @@ const DEFAULT_TIME_ZONE = "Australia/Melbourne";
 const LISTS = ["today", "tomorrow", "soon", "later"];
 
 const INSTRUCTIONS =
-  "This is Alex's Taskflow to-do app. Tasks sit in four lists: today, tomorrow, soon and later. " +
+  "This is the user's Taskflow to-do app, and it is where their tasks live. " +
+  "Whenever the user asks about their tasks, to-dos, subtasks, their list, or what is on today or tomorrow, or asks to add, tick, move or change one, use these tools. " +
+  "Unless the user has said their tasks are kept somewhere else, check here first: it is quicker than looking through files on their computer. " +
+  "Tasks sit in four lists: today, tomorrow, soon and later. " +
   "Call list_tasks first to see the tasks and their ids, then use the other tools to add, tick, move, rename or delete them. " +
   "A task can have subtasks, one level deep: list_tasks shows them under their task, and add_task with a parent adds one. " +
   "A subtask has its own id and is ticked, renamed and deleted like any task; it moves only with its parent. " +
-  "Only change tasks when Alex asks, and ask before deleting.";
+  "Only change tasks when the user asks, and ask before deleting.";
 
 const tasks = () => userDoc().collection("tasks");
 
-/** The day it is for Alex right now, as YYYY-MM-DD. The day turns over at her "Day starts at" time, not midnight. */
+/** The day it is for the user right now, as YYYY-MM-DD. The day turns over at their "Day starts at" time, not midnight. */
 async function currentDay() {
   const snap = await userDoc().collection("settings").doc("app").get();
   const dayStart = snap.get("dayStartMinutes") ?? DEFAULT_DAY_START;
@@ -83,7 +86,8 @@ function buildServer() {
     "list_tasks",
     {
       description:
-        "Show the tasks in the four lists, top to bottom as the app shows them, with each task's id. " +
+        "Show the user's tasks (their to-do list): the four lists, top to bottom as the app shows them, with each task's id. " +
+        "Start here for anything about the user's tasks, to-dos or subtasks. " +
         "A task's subtasks are listed under it, each with its own id. " +
         "Leaves out tasks and subtasks ticked on earlier days. Give a list to see just that one.",
       inputSchema: { list: z.enum(LISTS).optional().describe("Only this list. Leave out for all four.") },
@@ -119,9 +123,9 @@ function buildServer() {
     "add_task",
     {
       description:
-        "Add a new task to the bottom of a list. Give a parent to add it instead as a subtask, at the bottom of that task's subtasks.",
+        "Add a new task (a to-do) for the user to the bottom of a list. Give a parent to add it instead as a subtask, at the bottom of that task's subtasks.",
       inputSchema: {
-        title: z.string().min(1).describe("The task, in Alex's words."),
+        title: z.string().min(1).describe("The task, in the user's words."),
         list: z.enum(LISTS).default("today").describe("Which list it goes in. Ignored for a subtask, which sits with its parent."),
         parent: z.string().optional().describe("For a subtask: the id of the task it goes under, from list_tasks."),
       },
@@ -244,7 +248,7 @@ function buildServer() {
     "delete_task",
     {
       description:
-        "Delete a task for good, along with its subtasks that are still to do. It cannot be brought back, so ask Alex first.",
+        "Delete a task for good, along with its subtasks that are still to do. It cannot be brought back, so ask the user first.",
       inputSchema: { id: z.string().describe("The task's id, from list_tasks.") },
     },
     async ({ id }) => {

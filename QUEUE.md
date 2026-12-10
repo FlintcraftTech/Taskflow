@@ -8,7 +8,7 @@ Upcoming work for Taskflow Basic. The top item is next.
 
 ## Ideas, not yet queued
 
-- Make Claude chats reach for Taskflow first. Asked to add a subtask, a new chat went looking through files on the computer and only used the Taskflow connector once told to; Alex says this happens most of the time. The server's own description of itself and its tools could say more plainly that her tasks live here.
+- Make Claude chats reach for Taskflow first. Asked to add a subtask, a new chat went looking through files on the computer and only used the Taskflow connector once told to; Alex says this happens most of the time. Tried 11 Dec 2026: the server's description of itself and its tools now says plainly that her tasks live here, and it made no difference. The likely cause is chat's memory still pointing at tasks.md; cleaning that up is queued in Lelebet.
 - Tell the two Taskflows on the phone apart by name too: rename this app to "Taskflow Basic", or uninstall the old September app (com.example.taskflow) if it is no longer needed.
 - A README and a licence for the public repo (FlintcraftTech/Taskflow), which currently has neither.
 - Features the old app had that this one doesn't: dates on Soon and Later, projects, repeats, search.
