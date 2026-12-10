@@ -155,12 +155,13 @@ fun TaskScreen(user: FirebaseUser) {
     }
 
     // What a past day shows: what was completed on it and, if Settings says so, what was not done.
+    // A subtask is on a past day only if it was ticked on it: left undone, it is covered by its parent.
     fun tasksOn(day: String, from: List<Task> = tasks) = from.filter {
-        if (showNotDone) it.onDay(day, todayKey) else it.done && it.doneDay == day
+        if (showNotDone && it.parent == null) it.onDay(day, todayKey) else it.done && it.doneDay == day
     }
 
     // With unfinished tasks hidden, the first day that counts is the first one something was completed on.
-    val firstDay = tasks.mapNotNull { if (showNotDone) it.startDay else it.doneDay.takeIf { _ -> it.done } }
+    val firstDay = tasks.mapNotNull { if (showNotDone && it.parent == null) it.startDay else it.doneDay.takeIf { _ -> it.done } }
         .filter { it < todayKey }.minOrNull() ?: yesterdayKey
     // One page for each earlier day of this week, back to the first day with a task on it.
     val pastDays = generateSequence(maxOf(weekStart, LocalDate.parse(firstDay))) { it.plusDays(1) }
@@ -175,7 +176,7 @@ fun TaskScreen(user: FirebaseUser) {
     }
     val earliestDay = listOfNotNull(
         earliestDone,
-        if (showNotDone) tasks.mapNotNull { it.startDay }.minOrNull() else null,
+        if (showNotDone) tasks.filter { it.parent == null }.mapNotNull { it.startDay }.minOrNull() else null,
     ).minOrNull()
     val hasHistory = earliestDay != null && earliestDay < weekStartKey
 
@@ -214,8 +215,19 @@ fun TaskScreen(user: FirebaseUser) {
         TaskList.entries.map { Page.Slot(it) }
     val todayIndex = pages.indexOfFirst { it is Page.Slot }
 
+    // Subtasks, gathered under the id of the task each sits under.
+    val subtasks = tasks.filter { it.parent != null }.groupBy { it.parent!! }
+    // The subtasks shown under a task: those still to do and those ticked today. One ticked on an
+    // earlier day is on that day's page instead, like any other completed task.
+    fun subtasksOf(task: Task) = subtasks[task.id].orEmpty().filter { !it.inHistory(todayKey) }
+    // For a subtask shown away from its parent (on a past day, or in Completed): the parent's wording.
+    val titles = historyPool.associate { it.id to it.title }
+    fun parentTitle(task: Task): String? = task.parent?.let { titles[it] }
+
     var adding by remember { mutableStateOf<TaskList?>(null) }
     var editing by remember { mutableStateOf<String?>(null) }
+    // The subtask that was tapped to open the edit box, if it was opened that way.
+    var editingFocus by remember { mutableStateOf<String?>(null) }
     // The task being dragged right now, if any.
     var held by remember { mutableStateOf<HeldTask?>(null) }
     // Where the middle of each task's row sits on the screen, top to bottom.
@@ -236,7 +248,10 @@ fun TaskScreen(user: FirebaseUser) {
         )
         return
     }
-    fun openIn(list: TaskList) = tasks.filter { !it.done && it.endDay == null && it.shownIn(todayKey) == list }
+    fun openIn(list: TaskList) =
+        tasks.filter { it.parent == null && !it.done && it.endDay == null && it.shownIn(todayKey) == list }
+    // The tasks with a row of their own on one of the four lists: their subtasks show under them.
+    val openIds = tasks.filter { it.parent == null && !it.done && it.endDay == null }.map { it.id }.toSet()
     // How many of these rows sit above the finger: the place a dropped task goes in at.
     fun landingIndex(rows: List<Task>, fingerY: Float?): Int =
         if (fingerY == null) rows.size else rows.count { (middles[it.id] ?: Float.MAX_VALUE) < fingerY }
@@ -342,6 +357,7 @@ fun TaskScreen(user: FirebaseUser) {
                         onLater = if (weeksBack > 1) {
                             { weeksBack -= 1 }
                         } else null,
+                        parentTitle = ::parentTitle,
                         // Ticked here, a task counts as done on that day and leaves the days after.
                         onTick = { task, day, done -> store.setDone(task, done, day) },
                     )
@@ -350,6 +366,7 @@ fun TaskScreen(user: FirebaseUser) {
                         day = shown.day,
                         showNotDone = showNotDone,
                         isYesterday = shown.day == yesterdayKey,
+                        parentTitle = ::parentTitle,
                         // Ticked here, a task counts as done on this day and leaves the days after.
                         onTick = { task, done -> store.setDone(task, done, shown.day) },
                     )
@@ -361,11 +378,19 @@ fun TaskScreen(user: FirebaseUser) {
                         insertAt = held?.takeIf { it.originPage != index && pagerState.currentPage == index }
                             ?.let { landingIndex(openIn(shown.list), it.finger.y) },
                         // Everything ticked today, from any list, gathers in one tray on Today.
+                        // A subtask ticked today stays under its parent while the parent is still to do.
                         completed = if (shown.list == TaskList.TODAY) {
-                            tasks.filter { it.done && !it.inHistory(todayKey) }
+                            tasks.filter { it.done && !it.inHistory(todayKey) && it.parent !in openIds }
                         } else emptyList(),
+                        subtasksOf = ::subtasksOf,
+                        parentTitle = ::parentTitle,
                         onTick = { task, done -> store.setDone(task, done) },
-                        onClick = { editing = it.id },
+                        // Tapping a subtask opens its parent's box, with the cursor on the subtask's line.
+                        onClick = {
+                            val under = it.parent?.takeIf { parent -> parent in openIds }
+                            editing = under ?: it.id
+                            editingFocus = it.id.takeIf { under != null }
+                        },
                         rearranging = held == null || pagerState.currentPage == index,
                         onPickUp = { task, finger, grip, width ->
                             held = HeldTask(task, index, finger, grip, width)
@@ -379,7 +404,10 @@ fun TaskScreen(user: FirebaseUser) {
                                 // It lands between the two rows the finger was between.
                                 val rows = openIn(landed.list)
                                 val at = landingIndex(rows, held?.finger?.y)
-                                store.move(task, landed.list, rows.getOrNull(at - 1), rows.getOrNull(at))
+                                store.move(
+                                    task, landed.list, rows.getOrNull(at - 1), rows.getOrNull(at),
+                                    subtasks[task.id].orEmpty(),
+                                )
                             } else if (moved) store.reorder(task, above, below)
                             held = null
                         },
@@ -403,7 +431,12 @@ fun TaskScreen(user: FirebaseUser) {
                         }
                         .width(with(LocalDensity.current) { h.rowWidth.toDp() }),
                 ) {
-                    TaskRow(h.task, completed = false, onTick = {}, onClick = null)
+                    Column {
+                        TaskRow(h.task, completed = false, onTick = {}, onClick = null)
+                        subtasksOf(h.task).forEach { sub ->
+                            TaskRow(sub, completed = sub.done, onTick = {}, onClick = null, indent = true)
+                        }
+                    }
                 }
             }
           }
@@ -412,15 +445,25 @@ fun TaskScreen(user: FirebaseUser) {
     }
 
     adding?.let { list ->
-        AddDialog(list = list, onAdd = { store.add(it, list) }, onClose = { adding = null })
+        AddDialog(heading = "New task for ${list.label}", onAdd = { store.add(it, list) }, onClose = { adding = null })
     }
     tasks.firstOrNull { it.id == editing }?.let { task ->
-        EditDialog(
-            task = task,
-            onSave = { title -> if (title != task.title) store.rename(task, title) },
-            onDelete = { store.delete(task) },
-            onClose = { editing = null },
-        )
+        key(task.id) {
+            EditDialog(
+                task = task,
+                subtasks = subtasksOf(task),
+                // Only a task still to do, with a row of its own, can be given subtasks.
+                canHaveSubtasks = task.id in openIds,
+                focusId = editingFocus,
+                onSave = { title, done, lines, removed ->
+                    if (title != task.title) store.rename(task, title)
+                    store.saveSubtasks(task, subtasksOf(task), lines, removed)
+                    if (done != task.done) store.setDone(task, done)
+                },
+                onDelete = { store.delete(task, subtasks[task.id].orEmpty()) },
+                onClose = { editing = null },
+            )
+        }
     }
 }
 
@@ -519,6 +562,8 @@ private fun SlotPage(
     list: TaskList,
     open: List<Task>,
     completed: List<Task>,
+    subtasksOf: (Task) -> List<Task>,
+    parentTitle: (Task) -> String?,
     onTick: (Task, Boolean) -> Unit,
     onClick: (Task) -> Unit,
     rearranging: Boolean,
@@ -543,6 +588,12 @@ private fun SlotPage(
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         DraggableTasks(open, rearranging, middles, insertAt, onPickUp, onDrag, onDrop, onCancel) { task ->
             TaskRow(task, completed = false, onTick = { onTick(task, it) }, onClick = { onClick(task) })
+            // Its subtasks sit under it, set in from the left, and are carried along when it is dragged.
+            subtasksOf(task).forEach { sub ->
+                key(sub.id) {
+                    TaskRow(sub, completed = sub.done, onTick = { onTick(sub, it) }, onClick = { onClick(sub) }, indent = true)
+                }
+            }
             HorizontalDivider()
         }
         if (completed.isNotEmpty()) {
@@ -554,7 +605,7 @@ private fun SlotPage(
             )
             completed.forEach { task ->
                 key("done-${task.id}") {
-                    TaskRow(task, completed = true, onTick = { onTick(task, it) }, onClick = { onClick(task) })
+                    TaskRow(task, completed = true, onTick = { onTick(task, it) }, onClick = { onClick(task) }, under = parentTitle(task))
                     HorizontalDivider()
                 }
             }
@@ -574,6 +625,7 @@ private fun PastDayPage(
     day: String,
     showNotDone: Boolean,
     isYesterday: Boolean,
+    parentTitle: (Task) -> String?,
     onTick: (Task, Boolean) -> Unit,
 ) {
     if (tasks.isEmpty()) {
@@ -598,7 +650,7 @@ private fun PastDayPage(
         if (completed.isNotEmpty()) TrayLabel("Completed")
         completed.forEach { task ->
             key(task.id) {
-                TaskRow(task, completed = true, onTick = { onTick(task, false) }, onClick = null)
+                TaskRow(task, completed = true, onTick = { onTick(task, false) }, onClick = null, under = parentTitle(task))
                 HorizontalDivider()
             }
         }
@@ -617,6 +669,7 @@ private fun HistoryPage(
     showNotDone: Boolean,
     onEarlier: (() -> Unit)?,
     onLater: (() -> Unit)?,
+    parentTitle: (Task) -> String?,
     onTick: (Task, String, Boolean) -> Unit,
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -653,7 +706,10 @@ private fun HistoryPage(
                 onIt.sortedBy { it.done && it.doneDay == day }.forEach { task ->
                     val completed = task.done && task.doneDay == day
                     key(task.id) {
-                        TaskRow(task, completed = completed, onTick = { onTick(task, day, !completed) }, onClick = null)
+                        TaskRow(
+                            task, completed = completed, onTick = { onTick(task, day, !completed) }, onClick = null,
+                            under = parentTitle(task),
+                        )
                         HorizontalDivider()
                     }
                 }
@@ -673,24 +729,41 @@ private fun TrayLabel(text: String) {
 }
 
 @Composable
-private fun TaskRow(task: Task, completed: Boolean, onTick: (Boolean) -> Unit, onClick: (() -> Unit)?) {
+private fun TaskRow(
+    task: Task,
+    completed: Boolean,
+    onTick: (Boolean) -> Unit,
+    onClick: (() -> Unit)?,
+    // A subtask under its parent is set in from the left.
+    indent: Boolean = false,
+    // A subtask shown away from its parent has the parent's wording in small print above it.
+    under: String? = null,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 4.dp, vertical = 4.dp),
+            .padding(start = if (indent) 40.dp else 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Checkbox(checked = completed, onCheckedChange = onTick)
-        Text(
-            text = task.title,
-            modifier = Modifier.weight(1f).padding(end = 12.dp),
-            style = MaterialTheme.typography.bodyLarge,
-            fontFamily = TaskFont,
-            fontSize = TaskFontSize,
-            textDecoration = if (completed) TextDecoration.LineThrough else null,
-            color = if (completed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-        )
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            if (under != null) {
+                Text(
+                    text = under,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                text = task.title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontFamily = TaskFont,
+                fontSize = TaskFontSize,
+                textDecoration = if (completed) TextDecoration.LineThrough else null,
+                color = if (completed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+            )
+        }
     }
 }
 
@@ -708,9 +781,9 @@ private fun Quiet(message: String) {
     }
 }
 
-/** Opens with the keyboard up. Each task typed is added to [list]; the box stays for the next one. */
+/** Opens with the keyboard up, for typing a new task or subtask. [heading] says where it will go. */
 @Composable
-private fun AddDialog(list: TaskList, onAdd: (String) -> Unit, onClose: () -> Unit) {
+private fun AddDialog(heading: String, onAdd: (String) -> Unit, onClose: () -> Unit) {
     var text by remember { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
@@ -721,7 +794,7 @@ private fun AddDialog(list: TaskList, onAdd: (String) -> Unit, onClose: () -> Un
     }
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("New task for ${list.label}") },
+        title = { Text(heading) },
         text = {
             OutlinedTextField(
                 value = text,
@@ -740,38 +813,3 @@ private fun AddDialog(list: TaskList, onAdd: (String) -> Unit, onClose: () -> Un
     )
 }
 
-/** Tapping a task opens this: change its wording or delete it. Moving it to another list is done by dragging. */
-@Composable
-private fun EditDialog(
-    task: Task,
-    onSave: (String) -> Unit,
-    onDelete: () -> Unit,
-    onClose: () -> Unit,
-) {
-    var text by remember { mutableStateOf(task.title) }
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("Edit task") },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = TaskFont, fontSize = TaskFontSize),
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                )
-                TextButton(onClick = { onDelete(); onClose() }) {
-                    Text("Delete task", color = MaterialTheme.colorScheme.error)
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                if (text.isNotBlank()) onSave(text.trim())
-                onClose()
-            }) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
-    )
-}

@@ -169,7 +169,7 @@ private fun LandingLine() {
  * Moves the held row past each neighbour once the finger has travelled over half of that
  * neighbour's height. Returns the new order and the travel left over.
  */
-private fun rearrange(
+internal fun rearrange(
     order: List<String>,
     heldId: String,
     travel: Float,

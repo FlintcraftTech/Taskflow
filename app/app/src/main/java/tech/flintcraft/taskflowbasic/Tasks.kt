@@ -47,6 +47,12 @@ data class Task(
      * was not done, and a fresh task carries on in the other list.
      */
     val endDay: String? = null,
+    /**
+     * For a subtask, the id of the task it sits under. A subtask is a task like any other, with
+     * its own tick and the day it was ticked, but it is shown under its parent and goes wherever
+     * the parent goes. Only one level: a subtask has no subtasks of its own.
+     */
+    val parent: String? = null,
 ) {
     /** The first day this task was on the Today page. A task ticked from Soon or Later has only the day it was ticked. */
     val startDay: String?
@@ -75,6 +81,12 @@ data class Task(
     /** True once the task was ticked on a day before [today]. */
     fun inHistory(today: String): Boolean = done && doneDay != null && doneDay < today
 }
+
+/**
+ * One subtask line in the edit box. [key] tells the lines apart while they are being edited;
+ * [id] is the saved subtask it stands for, or null for one typed in just now.
+ */
+data class SubtaskLine(val key: String, val id: String?, val text: String, val done: Boolean)
 
 /** The day starts at 3am unless Settings says otherwise, to fit late shifts: at 2am it is still "yesterday". */
 const val DEFAULT_DAY_START = 3 * 60
@@ -150,6 +162,7 @@ class TaskStore(uid: String) {
             doneDay = doc.getString("doneDay"),
             createdAt = createdAt,
             endDay = doc.getString("endDay"),
+            parent = doc.getString("parent"),
         )
     }
 
@@ -191,9 +204,11 @@ class TaskStore(uid: String) {
                 if (snapshot != null) onChange(snapshot.documents.firstOrNull()?.getString("doneDay"))
             }
 
-    fun add(title: String, list: TaskList, order: Double? = null) {
+    /** Adds a task and returns the id it was given. */
+    fun add(title: String, list: TaskList, order: Double? = null): String {
         val now = System.currentTimeMillis()
-        tasks.add(
+        val fresh = tasks.document()
+        fresh.set(
             mapOf(
                 "order" to (order ?: now.toDouble()),
                 "title" to title,
@@ -204,6 +219,46 @@ class TaskStore(uid: String) {
                 "createdAt" to now,
             )
         )
+        return fresh.id
+    }
+
+    /**
+     * Saves the subtasks under [parent] as the edit box left them: [lines] top to bottom, new ones
+     * added, changed ones updated, and those with their ids in [removed] deleted. [before] is the
+     * subtasks as they were.
+     */
+    fun saveSubtasks(parent: Task, before: List<Task>, lines: List<SubtaskLine>, removed: List<String>) {
+        val now = System.currentTimeMillis()
+        val today = currentDay().toString()
+        removed.forEach { tasks.document(it).delete() }
+        lines.forEachIndexed { position, line ->
+            val order = position.toDouble()
+            val old = before.firstOrNull { it.id == line.id }
+            if (old == null) {
+                tasks.add(
+                    mapOf(
+                        "order" to order,
+                        "title" to line.text,
+                        // A subtask is shown wherever its parent is; these two are only a copy from the day it was added.
+                        "list" to parent.list,
+                        "day" to parent.day,
+                        "done" to line.done,
+                        "doneDay" to if (line.done) today else null,
+                        "createdAt" to now + position,
+                        "parent" to parent.id,
+                    )
+                )
+            } else {
+                val changes = mutableMapOf<String, Any?>()
+                if (old.title != line.text) changes["title"] = line.text
+                if (old.order != order) changes["order"] = order
+                if (old.done != line.done) {
+                    changes["done"] = line.done
+                    changes["doneDay"] = if (line.done) today else null
+                }
+                if (changes.isNotEmpty()) tasks.document(old.id).update(changes)
+            }
+        }
     }
 
     /** Ticks or unticks [task]. [day] is the day it counts as done on: a past day when ticked on that day's page. */
@@ -213,9 +268,10 @@ class TaskStore(uid: String) {
 
     /**
      * Moves [task] to [list], between the two tasks it was dropped between. With neither given
-     * (moved from the edit box, or dropped on an empty list) it lands at the bottom.
+     * (moved from the edit box, or dropped on an empty list) it lands at the bottom. Its
+     * [subtasks] go with it.
      */
-    fun move(task: Task, list: TaskList, above: Task? = null, below: Task? = null) {
+    fun move(task: Task, list: TaskList, above: Task? = null, below: Task? = null, subtasks: List<Task> = emptyList()) {
         val order = orderBetween(above, below) ?: System.currentTimeMillis().toDouble()
         val today = currentDay()
         val first = task.startDay
@@ -225,7 +281,9 @@ class TaskStore(uid: String) {
             // It sat undone on Today on earlier days. Those days keep showing it; a fresh task
             // carries on in the new list.
             tasks.document(task.id).update("endDay", today.minusDays(1).toString())
-            add(task.title, list, order)
+            val fresh = add(task.title, list, order)
+            // The subtasks still to do carry on under the fresh task; ticked ones stay as the record.
+            subtasks.filter { !it.done }.forEach { tasks.document(it.id).update("parent", fresh) }
         } else {
             tasks.document(task.id).update(mapOf("list" to list.key, "day" to dayFor(list), "order" to order))
         }
@@ -248,8 +306,10 @@ class TaskStore(uid: String) {
         tasks.document(task.id).update("title", title)
     }
 
-    fun delete(task: Task) {
+    /** Deletes [task] and its [subtasks] still to do. Subtasks already ticked stay in the record of their day. */
+    fun delete(task: Task, subtasks: List<Task> = emptyList()) {
         tasks.document(task.id).delete()
+        subtasks.filter { !it.done }.forEach { tasks.document(it.id).delete() }
     }
 
     /** The first day a task put in [list] is on the Today page; Soon and Later have none yet. */
