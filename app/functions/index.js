@@ -28,6 +28,8 @@ const LISTS = ["today", "tomorrow", "soon", "later"];
 const INSTRUCTIONS =
   "This is Alex's Taskflow to-do app. Tasks sit in four lists: today, tomorrow, soon and later. " +
   "Call list_tasks first to see the tasks and their ids, then use the other tools to add, tick, move, rename or delete them. " +
+  "A task can have subtasks, one level deep: list_tasks shows them under their task, and add_task with a parent adds one. " +
+  "A subtask has its own id and is ticked, renamed and deleted like any task; it moves only with its parent. " +
   "Only change tasks when Alex asks, and ask before deleting.";
 
 const tasks = () => userDoc().collection("tasks");
@@ -82,7 +84,8 @@ function buildServer() {
     {
       description:
         "Show the tasks in the four lists, top to bottom as the app shows them, with each task's id. " +
-        "Leaves out tasks ticked on earlier days. Give a list to see just that one.",
+        "A task's subtasks are listed under it, each with its own id. " +
+        "Leaves out tasks and subtasks ticked on earlier days. Give a list to see just that one.",
       inputSchema: { list: z.enum(LISTS).optional().describe("Only this list. Leave out for all four.") },
     },
     async ({ list }) => {
@@ -90,15 +93,24 @@ function buildServer() {
       const snap = await tasks().get();
       const result = { today, lists: {} };
       for (const name of list ? [list] : LISTS) result.lists[name] = [];
-      snap.docs
+      const current = snap.docs
         .map((doc) => ({ id: doc.id, ...doc.data() }))
         // An entry with endDay is only a record of past days; one ticked on an earlier day is history.
         .filter((task) => !task.endDay && !(task.done && task.doneDay && task.doneDay < today))
-        .sort((a, b) => (a.order ?? a.createdAt ?? 0) - (b.order ?? b.createdAt ?? 0))
-        .forEach((task) => {
-          const shown = shownIn(task, today);
-          if (result.lists[shown]) result.lists[shown].push({ id: task.id, title: task.title, done: !!task.done });
-        });
+        .sort((a, b) => (a.order ?? a.createdAt ?? 0) - (b.order ?? b.createdAt ?? 0));
+      // Subtasks, gathered under the id of the task each sits under.
+      const subtasks = {};
+      for (const task of current) {
+        if (task.parent) (subtasks[task.parent] ??= []).push({ id: task.id, title: task.title, done: !!task.done });
+      }
+      for (const task of current) {
+        if (task.parent) continue;
+        const shown = shownIn(task, today);
+        if (!result.lists[shown]) continue;
+        const entry = { id: task.id, title: task.title, done: !!task.done };
+        if (subtasks[task.id]) entry.subtasks = subtasks[task.id];
+        result.lists[shown].push(entry);
+      }
       return text(result);
     },
   );
@@ -106,15 +118,35 @@ function buildServer() {
   server.registerTool(
     "add_task",
     {
-      description: "Add a new task to the bottom of a list.",
+      description:
+        "Add a new task to the bottom of a list. Give a parent to add it instead as a subtask, at the bottom of that task's subtasks.",
       inputSchema: {
         title: z.string().min(1).describe("The task, in Alex's words."),
-        list: z.enum(LISTS).default("today").describe("Which list it goes in."),
+        list: z.enum(LISTS).default("today").describe("Which list it goes in. Ignored for a subtask, which sits with its parent."),
+        parent: z.string().optional().describe("For a subtask: the id of the task it goes under, from list_tasks."),
       },
     },
-    async ({ title, list }) => {
+    async ({ title, list, parent }) => {
       const today = await currentDay();
       const now = Date.now();
+      if (parent) {
+        const over = await findTask(parent);
+        if (!over) return failure(`No task has the id ${parent}. Call list_tasks for the current ids.`);
+        if (over.parent) return failure(`"${over.title}" is itself a subtask, and a subtask cannot have subtasks.`);
+        if (over.done || over.endDay) return failure(`"${over.title}" is already finished, so it cannot be given subtasks.`);
+        const ref = await tasks().add({
+          order: now,
+          title: title.trim(),
+          // A subtask is shown wherever its parent is; these two are only a copy from the day it was added.
+          list: over.list ?? "today",
+          day: over.day ?? null,
+          done: false,
+          doneDay: null,
+          createdAt: now,
+          parent,
+        });
+        return text(`Added "${title.trim()}" as a subtask of "${over.title}" (id ${ref.id}).`);
+      }
       const ref = await tasks().add({
         order: now,
         title: title.trim(),
@@ -148,7 +180,7 @@ function buildServer() {
   server.registerTool(
     "move_task",
     {
-      description: "Move a task to the bottom of another list.",
+      description: "Move a task to the bottom of another list. Its subtasks go with it. A subtask cannot be moved on its own.",
       inputSchema: {
         id: z.string().describe("The task's id, from list_tasks."),
         list: z.enum(LISTS).describe("The list to move it to."),
@@ -157,6 +189,7 @@ function buildServer() {
     async ({ id, list }) => {
       const task = await findTask(id);
       if (!task) return failure(`No task has the id ${id}. Call list_tasks for the current ids.`);
+      if (task.parent) return failure(`"${task.title}" is a subtask: it moves only with the task it sits under.`);
       const snap = await userDoc().collection("settings").doc("app").get();
       const dayStart = snap.get("dayStartMinutes") ?? DEFAULT_DAY_START;
       const timeZone = snap.get("timeZone") ?? DEFAULT_TIME_ZONE;
@@ -171,7 +204,7 @@ function buildServer() {
         !task.done && !task.endDay && list !== "today" && shownIn(task, today) === "today" && first && first < today;
       if (carriedOver) {
         await tasks().doc(id).update({ endDay: addDays(today, -1) });
-        await tasks().add({
+        const fresh = await tasks().add({
           order: now,
           title: task.title,
           list,
@@ -180,6 +213,9 @@ function buildServer() {
           doneDay: null,
           createdAt: now,
         });
+        // The subtasks still to do carry on under the fresh task; ticked ones stay as the record.
+        const under = await tasks().where("parent", "==", id).get();
+        await Promise.all(under.docs.filter((doc) => !doc.get("done")).map((doc) => doc.ref.update({ parent: fresh.id })));
       } else {
         await tasks().doc(id).update({ list, day: dayFor(list, today), order: now });
       }
@@ -207,14 +243,20 @@ function buildServer() {
   server.registerTool(
     "delete_task",
     {
-      description: "Delete a task for good. It cannot be brought back, so ask Alex first.",
+      description:
+        "Delete a task for good, along with its subtasks that are still to do. It cannot be brought back, so ask Alex first.",
       inputSchema: { id: z.string().describe("The task's id, from list_tasks.") },
     },
     async ({ id }) => {
       const task = await findTask(id);
       if (!task) return failure(`No task has the id ${id}. Call list_tasks for the current ids.`);
       await tasks().doc(id).delete();
-      return text(`Deleted "${task.title}".`);
+      // Its subtasks still to do go with it; ticked ones stay in the record of their day, as in the app.
+      const under = await tasks().where("parent", "==", id).get();
+      const open = under.docs.filter((doc) => !doc.get("done"));
+      await Promise.all(open.map((doc) => doc.ref.delete()));
+      const also = open.length ? ` and ${open.length} subtask${open.length === 1 ? "" : "s"} still to do` : "";
+      return text(`Deleted "${task.title}"${also}.`);
     },
   );
 
