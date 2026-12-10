@@ -11,10 +11,11 @@ Read both of these at the start of every session, before answering the first mes
 
 ## The queue
 
-- Keep `QUEUE.md` up to date without being asked: add work that comes up in conversation and isn't being done right now, and remove an item once it is done and committed.
-- She talks to it in ordinary words ("queue that", "what's in the queue?"). There are no skills or steps to follow.
-- Feel free to recommend which item should come next and say why in a line, and to suggest new items when you notice something worth doing. Suggestions she hasn't agreed to go under "Ideas, not yet queued", not in the numbered list.
-- Reordering the numbered list is her call: recommend, then move things when she agrees.
+`QUEUE.md` follows the Lelebet plugin's rules, which are given at the start of each session.
+
+Lelebet: QUEUE.md and SPEC.md are gitignored.
+
+Lelebet: heavy folders are kept out of sync.
 
 ## Commits
 
