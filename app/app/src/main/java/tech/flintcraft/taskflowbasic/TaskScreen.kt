@@ -224,6 +224,21 @@ fun TaskScreen(user: FirebaseUser) {
     val titles = historyPool.associate { it.id to it.title }
     fun parentTitle(task: Task): String? = task.parent?.let { titles[it] }
 
+    // Ticks or unticks a task. Ticking the last subtask still to do ticks its task too, on the
+    // same day; unticking a subtask of a ticked task unticks the task, so the subtask has a row again.
+    fun tick(task: Task, done: Boolean, day: String = todayKey) {
+        store.setDone(task, done, day)
+        val parent = historyPool.firstOrNull { it.id == task.parent } ?: return
+        // A parent with an end day is only the record of past days; its work carried on elsewhere.
+        if (parent.endDay != null) return
+        if (done) {
+            val others = historyPool.filter { it.parent == parent.id && it.id != task.id }
+            if (!parent.done && others.all { it.done }) store.setDone(parent, true, day)
+        } else if (parent.done) {
+            store.setDone(parent, false)
+        }
+    }
+
     var adding by remember { mutableStateOf<TaskList?>(null) }
     var editing by remember { mutableStateOf<String?>(null) }
     // The subtask that was tapped to open the edit box, if it was opened that way.
@@ -359,7 +374,7 @@ fun TaskScreen(user: FirebaseUser) {
                         } else null,
                         parentTitle = ::parentTitle,
                         // Ticked here, a task counts as done on that day and leaves the days after.
-                        onTick = { task, day, done -> store.setDone(task, done, day) },
+                        onTick = { task, day, done -> tick(task, done, day) },
                     )
                     is Page.Past -> PastDayPage(
                         tasks = tasksOn(shown.day),
@@ -368,7 +383,7 @@ fun TaskScreen(user: FirebaseUser) {
                         isYesterday = shown.day == yesterdayKey,
                         parentTitle = ::parentTitle,
                         // Ticked here, a task counts as done on this day and leaves the days after.
-                        onTick = { task, done -> store.setDone(task, done, shown.day) },
+                        onTick = { task, done -> tick(task, done, shown.day) },
                     )
                     is Page.Slot -> SlotPage(
                         list = shown.list,
@@ -384,7 +399,7 @@ fun TaskScreen(user: FirebaseUser) {
                         } else emptyList(),
                         subtasksOf = ::subtasksOf,
                         parentTitle = ::parentTitle,
-                        onTick = { task, done -> store.setDone(task, done) },
+                        onTick = { task, done -> tick(task, done) },
                         // Tapping a subtask opens its parent's box, with the cursor on the subtask's line.
                         onClick = {
                             val under = it.parent?.takeIf { parent -> parent in openIds }

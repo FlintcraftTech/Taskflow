@@ -131,7 +131,13 @@ fun EditDialog(
                             done = line.done,
                             focus = focus.takeIf { it.first == lineKey || it.first == line.id },
                             onText = { new -> change(lineKey) { it.copy(text = new) } },
-                            onDone = { ticked -> change(lineKey) { it.copy(done = ticked) } },
+                            onDone = { ticked ->
+                                change(lineKey) { it.copy(done = ticked) }
+                                // Ticking the last subtask still to do ticks the task; unticking one unticks it.
+                                val written = lines.filter { it.text.isNotBlank() }
+                                if (!ticked) done = false
+                                else if (written.isNotEmpty() && written.all { it.done }) done = true
+                            },
                             onNewLine = { newLineAfter(lineKey) },
                             onSubmit = { save() },
                             // Backspace on an empty subtask line takes the line away and steps up one.
