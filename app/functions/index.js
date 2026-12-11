@@ -30,6 +30,9 @@ const INSTRUCTIONS =
   "Whenever the user asks about their tasks, to-dos, subtasks, their list, or what is on today or tomorrow, or asks to add, tick, move or change one, use these tools. " +
   "Unless the user has said their tasks are kept somewhere else, check here first: it is quicker than looking through files on their computer. " +
   "Tasks sit in four lists: today, tomorrow, soon and later. " +
+  "Today and tomorrow are for what the user plans to do on those days. " +
+  "Soon is for tasks not on today or tomorrow that the user can feasibly do in the next seven days. " +
+  "Later is for everything after that. " +
   "Call list_tasks first to see the tasks and their ids, then use the other tools to add, tick, move, rename or delete them. " +
   "A task can have subtasks, one level deep: list_tasks shows them under their task, and add_task with a parent adds one. " +
   "A subtask has its own id and is ticked, renamed and deleted like any task; it moves only with its parent. " +
