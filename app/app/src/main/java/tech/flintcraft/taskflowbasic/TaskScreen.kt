@@ -261,6 +261,8 @@ fun TaskScreen(user: FirebaseUser) {
     var editing by remember { mutableStateOf<String?>(null) }
     // The subtask that was tapped to open the edit box, if it was opened that way.
     var editingFocus by remember { mutableStateOf<String?>(null) }
+    // Whether the search view is open over the lists.
+    var searching by remember { mutableStateOf(false) }
     // The task being dragged right now, if any.
     var held by remember { mutableStateOf<HeldTask?>(null) }
     // Where the middle of each task's row sits on the screen, top to bottom.
@@ -354,8 +356,9 @@ fun TaskScreen(user: FirebaseUser) {
         ) {
         Scaffold(
             topBar = {
-                Header(
+                if (!searching) Header(
                     onMenu = { scope.launch { drawerState.open() } },
+                    onSearch = { searching = true },
                     title = page.title,
                     hasPrevious = pagerState.currentPage > 0,
                     hasNext = pagerState.currentPage < pages.lastIndex,
@@ -364,7 +367,7 @@ fun TaskScreen(user: FirebaseUser) {
                 )
             },
             floatingActionButton = {
-                if (page is Page.Slot) {
+                if (page is Page.Slot && !searching) {
                     FloatingActionButton(onClick = { addingTo = null; addingDay = null; adding = page.list }) {
                         Text("+", style = MaterialTheme.typography.headlineMedium)
                     }
@@ -546,6 +549,21 @@ fun TaskScreen(user: FirebaseUser) {
                     }
                 }
             }
+
+            if (searching) {
+                SearchScreen(
+                    tasks = tasks,
+                    projects = projects,
+                    today = today,
+                    // Same as tapping a task in a list: a subtask opens its parent's box on its line.
+                    onOpen = {
+                        val under = it.parent?.takeIf { parent -> parent in openIds }
+                        editing = under ?: it.id
+                        editingFocus = it.id.takeIf { under != null }
+                    },
+                    onClose = { searching = false },
+                )
+            }
           }
         }
         }
@@ -657,6 +675,7 @@ private fun Sidebar(user: FirebaseUser, onSettings: () -> Unit) {
 @Composable
 private fun Header(
     onMenu: () -> Unit,
+    onSearch: () -> Unit,
     title: String,
     hasPrevious: Boolean,
     hasNext: Boolean,
@@ -684,8 +703,10 @@ private fun Header(
             )
             Chevron(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Next page", hasNext, onNext)
         }
-        // Balances the menu key so the title stays centred.
-        Box(Modifier.size(48.dp))
+        // The magnifier opens search; it also balances the menu key so the title stays centred.
+        Box(Modifier.size(48.dp).clickable(onClick = onSearch), contentAlignment = Alignment.Center) {
+            SearchIcon()
+        }
     }
 }
 
