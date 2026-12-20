@@ -30,6 +30,11 @@ import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -217,13 +222,24 @@ fun EditDialog(
                     }
                     DayStrip(day = day, today = today, weekStart = weekStart, onPick = { day = it })
                 }
-                TextButton(onClick = { onDelete(); onClose() }) {
-                    Text(if (task.parent != null) "Delete subtask" else "Delete task", color = MaterialTheme.colorScheme.error)
-                }
             }
         },
-        confirmButton = { TextButton(onClick = { save() }) { Text("Save") } },
-        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+        title = { BackButton(onClick = onClose) },
+        // The bottom row stays in view however long the list of subtasks is. Delete sits alone at
+        // the bottom left, far from Save, as it has no "are you sure?" step.
+        confirmButton = {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { onDelete(); onClose() }) {
+                    Icon(
+                        Icons.Filled.Delete,
+                        contentDescription = if (task.parent != null) "Delete subtask" else "Delete task",
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                SaveButton(description = "Save", onClick = { save() })
+            }
+        },
     )
 }
 

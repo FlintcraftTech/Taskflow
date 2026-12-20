@@ -27,6 +27,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.IconButton
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
@@ -887,8 +891,8 @@ private fun HistoryPage(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            TextButton(onClick = { onEarlier?.invoke() }, enabled = onEarlier != null) { Text("Earlier week") }
-            TextButton(onClick = { onLater?.invoke() }, enabled = onLater != null) { Text("Later week") }
+            ArrowButton(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Earlier week", onEarlier != null) { onEarlier?.invoke() }
+            ArrowButton(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Later week", onLater != null) { onLater?.invoke() }
         }
         HorizontalDivider()
         if (loading || days.isEmpty()) {
@@ -1007,6 +1011,18 @@ private fun ProjectHeading(name: String, onClick: (() -> Unit)?, onAdd: (() -> U
     }
 }
 
+/** An arrow button in the primary colour; when it cannot be used it is faded and does nothing. */
+@Composable
+private fun ArrowButton(icon: ImageVector, description: String, enabled: Boolean, onClick: () -> Unit) {
+    IconButton(onClick = onClick, enabled = enabled) {
+        Icon(
+            icon,
+            contentDescription = description,
+            tint = MaterialTheme.colorScheme.primary.copy(alpha = if (enabled) 1f else 0.38f),
+        )
+    }
+}
+
 /** A project's own box: rename it, move it up or down among the projects, or delete it. */
 @Composable
 private fun ProjectDialog(
@@ -1025,7 +1041,12 @@ private fun ProjectDialog(
     }
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("Project") },
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                BackButton(onClick = onClose)
+                Text("Project")
+            }
+        },
         text = {
             Column {
                 OutlinedTextField(
@@ -1040,15 +1061,19 @@ private fun ProjectDialog(
                     keyboardActions = KeyboardActions(onDone = { save() }),
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = { onUp?.invoke() }, enabled = onUp != null) { Text("Move up") }
-                    TextButton(onClick = { onDown?.invoke() }, enabled = onDown != null) { Text("Move down") }
+                    ArrowButton(Icons.Filled.KeyboardArrowUp, "Move project up", onUp != null) { onUp?.invoke() }
+                    ArrowButton(Icons.Filled.KeyboardArrowDown, "Move project down", onDown != null) { onDown?.invoke() }
                 }
                 // Its tasks are kept: they go to Unsorted.
-                TextButton(onClick = { onDelete(); onClose() }) { Text("Delete project, keep its tasks") }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { onDelete(); onClose() }, modifier = Modifier.weight(1f)) {
+                        Text("Delete project, keep its tasks")
+                    }
+                    SaveButton(description = "Save", onClick = { save() })
+                }
             }
         },
-        confirmButton = { TextButton(onClick = { save() }) { Text("Save") } },
-        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+        confirmButton = {},
     )
 }
 
@@ -1079,22 +1104,32 @@ private fun AddDialog(heading: String, onAdd: (String) -> Unit, onClose: () -> U
     }
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text(heading) },
-        text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = TaskFont, fontSize = TaskFontSize),
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Sentences,
-                    imeAction = ImeAction.Done,
-                ),
-                keyboardActions = KeyboardActions(onDone = { submit() }),
-            )
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                BackButton(onClick = onClose)
+                Text(heading)
+            }
         },
-        confirmButton = { TextButton(onClick = { submit() }) { Text("Add") } },
-        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = TaskFont, fontSize = TaskFontSize),
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Sentences,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                )
+                Row(Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.weight(1f))
+                    SaveButton(description = "Add task", onClick = { submit() })
+                }
+            }
+        },
+        confirmButton = {},
     )
 }
 
