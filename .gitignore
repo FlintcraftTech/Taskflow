@@ -4,9 +4,10 @@ reference/
 # Files brought in to be read once and thrown away.
 temp/
 
-# The queue and the spec stay on this computer.
+# The queue, the spec and the map stay on this computer.
 QUEUE.md
 SPEC.md
+MAP.md
 
 # Long detail for queue items.
 queue-attachments/
