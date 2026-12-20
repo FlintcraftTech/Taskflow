@@ -221,6 +221,9 @@ fun TaskScreen(user: FirebaseUser) {
     // The subtasks shown under a task: those still to do and those ticked today. One ticked on an
     // earlier day is on that day's page instead, like any other completed task.
     fun subtasksOf(task: Task) = subtasks[task.id].orEmpty().filter { !it.inHistory(todayKey) }
+    // The ticked subtasks of a finished task, shown indented under it where it was finished. Looked
+    // for among everything loaded, including the week History is showing.
+    fun doneSubtasksOf(task: Task) = (tasks + historyTasks).distinctBy { it.id }.filter { it.parent == task.id && it.done }
     // For a subtask shown away from its parent (on a past day, or in Completed): the parent's wording.
     val titles = historyPool.associate { it.id to it.title }
     fun parentTitle(task: Task): String? = task.parent?.let { titles[it] }
@@ -419,6 +422,7 @@ fun TaskScreen(user: FirebaseUser) {
                             { weeksBack -= 1 }
                         } else null,
                         parentTitle = ::parentTitle,
+                        doneSubtasksOf = ::doneSubtasksOf,
                         // Ticked here, a task counts as done on that day and leaves the days after.
                         onTick = { task, day, done -> tick(task, done, day) },
                     )
@@ -428,6 +432,7 @@ fun TaskScreen(user: FirebaseUser) {
                         showNotDone = showNotDone,
                         isYesterday = shown.day == yesterdayKey,
                         parentTitle = ::parentTitle,
+                        doneSubtasksOf = ::doneSubtasksOf,
                         // Ticked here, a task counts as done on this day and leaves the days after.
                         onTick = { task, done -> tick(task, done, shown.day) },
                     )
@@ -470,6 +475,7 @@ fun TaskScreen(user: FirebaseUser) {
                             tasks.filter { it.done && !it.inHistory(todayKey) && it.parent !in openIds }
                         } else emptyList(),
                         subtasksOf = ::subtasksOf,
+                        doneSubtasksOf = ::doneSubtasksOf,
                         parentTitle = ::parentTitle,
                         onTick = { task, done -> tick(task, done) },
                         // Tapping a subtask opens its parent's box, with the cursor on the subtask's line.
@@ -700,6 +706,7 @@ private fun SlotPage(
     open: List<Task>,
     completed: List<Task>,
     subtasksOf: (Task) -> List<Task>,
+    doneSubtasksOf: (Task) -> List<Task>,
     parentTitle: (Task) -> String?,
     onTick: (Task, Boolean) -> Unit,
     onClick: (Task) -> Unit,
@@ -760,9 +767,18 @@ private fun SlotPage(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             )
-            completed.forEach { task ->
+            // A finished task shows once with its ticked subtasks under it; they have no row of their own.
+            val trayIds = completed.map { it.id }.toSet()
+            completed.filter { it.parent !in trayIds }.forEach { task ->
                 key("done-${task.id}") {
                     TaskRow(task, completed = true, onTick = { onTick(task, it) }, onClick = { onClick(task) }, under = parentTitle(task))
+                    if (task.id in trayIds) {
+                        doneSubtasksOf(task).forEach { sub ->
+                            key("done-${sub.id}") {
+                                TaskRow(sub, completed = true, onTick = { onTick(sub, it) }, onClick = { onClick(sub) }, indent = true)
+                            }
+                        }
+                    }
                     HorizontalDivider()
                 }
             }
@@ -783,6 +799,7 @@ private fun PastDayPage(
     showNotDone: Boolean,
     isYesterday: Boolean,
     parentTitle: (Task) -> String?,
+    doneSubtasksOf: (Task) -> List<Task>,
     onTick: (Task, Boolean) -> Unit,
 ) {
     if (tasks.isEmpty()) {
@@ -805,9 +822,18 @@ private fun PastDayPage(
             }
         }
         if (completed.isNotEmpty()) TrayLabel("Completed")
-        completed.forEach { task ->
+        // A task finished on this day shows once with its ticked subtasks under it; they have no row of their own.
+        val finishedIds = completed.map { it.id }.toSet()
+        completed.filter { it.parent !in finishedIds }.forEach { task ->
             key(task.id) {
                 TaskRow(task, completed = true, onTick = { onTick(task, false) }, onClick = null, under = parentTitle(task))
+                if (task.id in finishedIds) {
+                    doneSubtasksOf(task).forEach { sub ->
+                        key(sub.id) {
+                            TaskRow(sub, completed = true, onTick = { onTick(sub, false) }, onClick = null, indent = true)
+                        }
+                    }
+                }
                 HorizontalDivider()
             }
         }
@@ -827,6 +853,7 @@ private fun HistoryPage(
     onEarlier: (() -> Unit)?,
     onLater: (() -> Unit)?,
     parentTitle: (Task) -> String?,
+    doneSubtasksOf: (Task) -> List<Task>,
     onTick: (Task, String, Boolean) -> Unit,
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -860,13 +887,22 @@ private fun HistoryPage(
             key(day) {
                 TrayLabel(title)
                 // Within a day, what was not done comes first, as on a past day's own page.
-                onIt.sortedBy { it.done && it.doneDay == day }.forEach { task ->
+                // A task finished that day shows once with its ticked subtasks under it; they have no row of their own.
+                val finishedIds = onIt.filter { it.done && it.doneDay == day }.map { it.id }.toSet()
+                onIt.filter { it.parent !in finishedIds }.sortedBy { it.done && it.doneDay == day }.forEach { task ->
                     val completed = task.done && task.doneDay == day
                     key(task.id) {
                         TaskRow(
                             task, completed = completed, onTick = { onTick(task, day, !completed) }, onClick = null,
                             under = parentTitle(task),
                         )
+                        if (task.id in finishedIds) {
+                            doneSubtasksOf(task).forEach { sub ->
+                                key(sub.id) {
+                                    TaskRow(sub, completed = true, onTick = { onTick(sub, day, false) }, onClick = null, indent = true)
+                                }
+                            }
+                        }
                         HorizontalDivider()
                     }
                 }
