@@ -17,6 +17,10 @@ Lelebet: QUEUE.md and SPEC.md are gitignored.
 
 Lelebet: heavy folders are kept out of sync.
 
+## Checking the app
+
+- Checks of what the app does on the phone are done by Claude, not walked through with the user: a separate session running Opus, started alongside this one, drives the phone over cable debugging (adb) and reports what it saw. A subagent, for this or anything else, always runs on Haiku. The user is asked to look only at what an agent cannot judge, such as how something feels in the hand, or when the phone is not plugged in.
+
 ## Commits
 
 - One commit per change the user asked for. A change is one thing she asked for, working: something that can be described in one short sentence without "and".
