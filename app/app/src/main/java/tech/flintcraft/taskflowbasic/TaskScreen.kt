@@ -99,6 +99,7 @@ private sealed interface Page {
 
 private val pastDayFormat = DateTimeFormatter.ofPattern("EEE d MMM")
 private val weekFormat = DateTimeFormatter.ofPattern("d MMM")
+private val soonDayFormat = DateTimeFormatter.ofPattern("EEEE d MMM")
 
 @Composable
 fun TaskScreen(user: FirebaseUser) {
@@ -250,6 +251,8 @@ fun TaskScreen(user: FirebaseUser) {
     var adding by remember { mutableStateOf<TaskList?>(null) }
     // The project a new task is being added to, when the + on a project's heading was pressed.
     var addingTo by remember { mutableStateOf<Project?>(null) }
+    // The day a new task is being added to, when the + on a day's heading in Soon was pressed.
+    var addingDay by remember { mutableStateOf<String?>(null) }
     var newProject by remember { mutableStateOf(false) }
     var editingProject by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<String?>(null) }
@@ -280,11 +283,27 @@ fun TaskScreen(user: FirebaseUser) {
     // The rows of a list, top to bottom. Once there are projects, Later is split into a section
     // for each, in the user's order, then Unsorted for tasks with no project. Each section starts
     // with a heading row, which is not a task.
+    // Soon is split into a section for each of its five days, then "No day" for tasks with none.
+    // On Later, tasks with a day come first in their section, soonest first.
     fun rowsIn(list: TaskList): List<Task> {
         val open = openIn(list)
-        if (list != TaskList.LATER || projects.isEmpty()) return open
-        return projects.flatMap { project -> listOf(headingRow(project)) + open.filter { it.project == project.id } } +
-            headingRow(null) + open.filter { it.project !in projectIds }
+        if (list == TaskList.SOON) {
+            return soonDays(today).flatMap { date ->
+                val day = date.toString()
+                listOf(dayHeadingRow(day, date.format(soonDayFormat))) + open.filter { it.day == day }
+            } + dayHeadingRow(null, "No day") + open.filter { it.day == null }
+        }
+        if (list != TaskList.LATER) return open
+        val dated = open.sortedWith(compareBy<Task> { it.day == null }.thenBy { it.day ?: "" })
+        if (projects.isEmpty()) return dated
+        return projects.flatMap { project -> listOf(headingRow(project)) + dated.filter { it.project == project.id } } +
+            headingRow(null) + dated.filter { it.project !in projectIds }
+    }
+    // The day of the section a task lands in when dropped under [above] on Soon.
+    fun dayUnder(above: Task?): String? = when {
+        above == null -> soonDays(today).first().toString()
+        above.isDayHeading -> above.headingDay
+        else -> above.day
     }
     // The project of the section a task lands in when dropped under [above] on Later.
     fun sectionUnder(above: Task?): String? = when {
@@ -343,7 +362,7 @@ fun TaskScreen(user: FirebaseUser) {
             },
             floatingActionButton = {
                 if (page is Page.Slot) {
-                    FloatingActionButton(onClick = { addingTo = null; adding = page.list }) {
+                    FloatingActionButton(onClick = { addingTo = null; addingDay = null; adding = page.list }) {
                         Text("+", style = MaterialTheme.typography.headlineMedium)
                     }
                 }
@@ -420,13 +439,24 @@ fun TaskScreen(user: FirebaseUser) {
                         insertAt = held?.takeIf { it.originPage != index && pagerState.currentPage == index }
                             ?.let { landingIndex(rowsIn(shown.list), it.finger.y) },
                         heading = { row ->
-                            val project = projects.firstOrNull { it.id == row.headingProject }
-                            ProjectHeading(
-                                name = row.title,
-                                onClick = project?.let { { editingProject = it.id } },
-                                onAdd = project?.let { { addingTo = it; adding = TaskList.LATER } },
-                            )
+                            if (row.isDayHeading) {
+                                // A day's heading on Soon: its + adds a task straight onto that day.
+                                ProjectHeading(
+                                    name = row.title,
+                                    onClick = null,
+                                    onAdd = { addingTo = null; addingDay = row.headingDay; adding = TaskList.SOON },
+                                )
+                            } else {
+                                val project = projects.firstOrNull { it.id == row.headingProject }
+                                ProjectHeading(
+                                    name = row.title,
+                                    onClick = project?.let { { editingProject = it.id } },
+                                    onAdd = project?.let { { addingDay = null; addingTo = it; adding = TaskList.LATER } },
+                                )
+                            }
                         },
+                        // On Later, a task with a day has the day in small print above it.
+                        note = { task -> task.day?.takeIf { shown.list == TaskList.LATER }?.let(::dayTitle) },
                         footer = {
                             if (shown.list == TaskList.LATER) {
                                 TextButton(onClick = { newProject = true }, modifier = Modifier.padding(horizontal = 4.dp)) {
@@ -462,15 +492,22 @@ fun TaskScreen(user: FirebaseUser) {
                                 val rows = rowsIn(landed.list)
                                 val at = landingIndex(rows, held?.finger?.y)
                                 val over = rows.getOrNull(at - 1)
-                                store.move(
-                                    task, landed.list, over, rows.getOrNull(at),
-                                    subtasks[task.id].orEmpty(),
-                                    // Dropped on Later, it joins the project whose section it lands in.
-                                    project = if (landed.list == TaskList.LATER && projects.isNotEmpty()) sectionUnder(over) else task.project,
-                                )
+                                // Dropped on Later, it joins the project whose section it lands in.
+                                val project = if (landed.list == TaskList.LATER && projects.isNotEmpty()) sectionUnder(over) else task.project
+                                if (landed.list == TaskList.SOON) {
+                                    // Dropped on Soon, it gets the day whose section it lands in.
+                                    store.move(
+                                        task, landed.list, over, rows.getOrNull(at), subtasks[task.id].orEmpty(),
+                                        project = project, day = dayUnder(over),
+                                    )
+                                } else {
+                                    store.move(task, landed.list, over, rows.getOrNull(at), subtasks[task.id].orEmpty(), project = project)
+                                }
                             } else if (moved) {
                                 if (shown.list == TaskList.LATER && projects.isNotEmpty()) {
                                     store.place(task, sectionUnder(above), above, below)
+                                } else if (shown.list == TaskList.SOON) {
+                                    store.placeOnDay(task, dayUnder(above), above, below)
                                 } else store.reorder(task, above, below)
                             }
                             held = null
@@ -510,11 +547,20 @@ fun TaskScreen(user: FirebaseUser) {
 
     adding?.let { list ->
         val into = addingTo
-        AddDialog(
-            heading = "New task for ${into?.name ?: list.label}",
-            onAdd = { store.add(it, list, project = into?.id) },
-            onClose = { adding = null },
-        )
+        val onDay = addingDay
+        if (onDay != null) {
+            AddDialog(
+                heading = "New task for ${runCatching { LocalDate.parse(onDay).format(soonDayFormat) }.getOrDefault(onDay)}",
+                onAdd = { store.add(it, list, day = onDay) },
+                onClose = { adding = null },
+            )
+        } else {
+            AddDialog(
+                heading = "New task for ${into?.name ?: list.label}",
+                onAdd = { store.add(it, list, project = into?.id) },
+                onClose = { adding = null },
+            )
+        }
     }
     if (newProject) {
         AddDialog(heading = "New project", onAdd = { store.addProject(it) }, onClose = { newProject = false })
@@ -540,6 +586,12 @@ fun TaskScreen(user: FirebaseUser) {
                 // Only a task still to do, with a row of its own, can be given subtasks.
                 canHaveSubtasks = task.id in openIds,
                 focusId = editingFocus,
+                today = todayKey,
+                weekStart = weekStartDay,
+                // Only a task still to do, with a row of its own, can be given a day.
+                onDay = if (task.id in openIds) {
+                    { day -> store.setDay(task, day, subtasks[task.id].orEmpty()) }
+                } else null,
                 onSave = { title, done, lines, removed ->
                     if (title != task.title) store.rename(task, title)
                     store.saveSubtasks(task, subtasksOf(task), lines, removed)
@@ -662,6 +714,8 @@ private fun SlotPage(
     heading: @Composable (Task) -> Unit = {},
     // Drawn under the tasks: on Later, the way to add a project.
     footer: @Composable () -> Unit = {},
+    // Small print shown above a task's wording, if any: on Later, its day.
+    note: (Task) -> String? = { null },
 ) {
     // Later is never just a message, because the way to add a project sits on it.
     if (open.isEmpty() && completed.isEmpty() && list != TaskList.LATER) {
@@ -688,7 +742,7 @@ private fun SlotPage(
             if (task.isHeading) {
                 heading(task)
             } else {
-                TaskRow(task, completed = false, onTick = { onTick(task, it) }, onClick = { onClick(task) })
+                TaskRow(task, completed = false, onTick = { onTick(task, it) }, onClick = { onClick(task) }, under = note(task))
                 // Its subtasks sit under it, set in from the left, and are carried along when it is dragged.
                 subtasksOf(task).forEach { sub ->
                     key(sub.id) {

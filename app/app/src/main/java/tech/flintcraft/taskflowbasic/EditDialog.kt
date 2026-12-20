@@ -14,7 +14,20 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.time.temporal.TemporalAdjusters
+import java.util.Locale
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -65,6 +78,12 @@ fun EditDialog(
     canHaveSubtasks: Boolean,
     // The subtask whose line the cursor starts on, when the box was opened by tapping a subtask.
     focusId: String?,
+    // The day it is now, as the lists count it.
+    today: String,
+    // The day the week starts on, from Settings: the first day in each week of the day picker.
+    weekStart: DayOfWeek,
+    // Called on Save with the task's new day, if the day was changed. Null for a task that cannot be given one.
+    onDay: ((String?) -> Unit)?,
     // The wording, the tick, the subtask lines top to bottom, and the ids of subtasks taken out.
     onSave: (title: String, done: Boolean, lines: List<SubtaskLine>, removed: List<String>) -> Unit,
     onDelete: () -> Unit,
@@ -88,9 +107,14 @@ fun EditDialog(
     var travel by remember { mutableFloatStateOf(0f) }
     val heights = remember { mutableStateMapOf<String, Int>() }
 
+    // The day the user plans to do the task, as the box now has it.
+    var day by remember { mutableStateOf(task.day) }
+    val shown = day?.let { listForDay(it, today) } ?: task.shownIn(today)
+
     fun save() {
         val kept = lines.filter { it.text.isNotBlank() }.map { it.copy(text = it.text.trim()) }
         onSave(title.trim().ifEmpty { task.title }, done, kept, firstIds.filter { id -> kept.none { it.id == id } })
+        if (day != task.day) onDay?.invoke(day)
         onClose()
     }
 
@@ -175,6 +199,24 @@ fun EditDialog(
                         )
                     }
                 }
+                if (onDay != null) {
+                    // The day the user plans to do it. A task on Today or Tomorrow always has one.
+                    Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            when {
+                                shown == TaskList.TODAY -> "Day: today"
+                                shown == TaskList.TOMORROW -> "Day: tomorrow"
+                                else -> day?.let { "Day: ${dayLabel(it)}" } ?: "No day set"
+                            },
+                            modifier = Modifier.weight(1f).padding(start = 12.dp),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        if (day != null && (shown == TaskList.SOON || shown == TaskList.LATER)) {
+                            TextButton(onClick = { day = null }) { Text("No day") }
+                        }
+                    }
+                    DayStrip(day = day, today = today, weekStart = weekStart, onPick = { day = it })
+                }
                 TextButton(onClick = { onDelete(); onClose() }) {
                     Text(if (task.parent != null) "Delete subtask" else "Delete task", color = MaterialTheme.colorScheme.error)
                 }
@@ -186,6 +228,73 @@ fun EditDialog(
 }
 
 private const val TITLE_KEY = "title"
+
+private val dayLabelFormat = DateTimeFormatter.ofPattern("EEE d MMM")
+
+private fun dayLabel(day: String) = runCatching { LocalDate.parse(day).format(dayLabelFormat) }.getOrDefault(day)
+
+/** How many weeks the day strip can be swiped through, counting this week: two years. */
+private const val STRIP_WEEKS = 105
+
+private val stripMonthFormat = DateTimeFormatter.ofPattern("MMMM yyyy")
+private val stripShortMonthFormat = DateTimeFormatter.ofPattern("MMM")
+
+/**
+ * The picker for the day a task is planned for: one row of seven days, swiped sideways a week at a
+ * time, with the month named above it. Each week starts on [weekStart], the first is the week
+ * [today] is in, and days before today cannot be picked.
+ */
+@Composable
+private fun DayStrip(day: String?, today: String, weekStart: DayOfWeek, onPick: (String) -> Unit) {
+    val todayDate = remember(today) { LocalDate.parse(today) }
+    val first = remember(today, weekStart) { todayDate.with(TemporalAdjusters.previousOrSame(weekStart)) }
+    val picked = day?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    // The strip opens on the week of the day already set, if there is one.
+    val pager = rememberPagerState(
+        initialPage = picked?.let { (ChronoUnit.DAYS.between(first, it) / 7).toInt().coerceIn(0, STRIP_WEEKS - 1) } ?: 0,
+    ) { STRIP_WEEKS }
+    val weekFirst = first.plusWeeks(pager.currentPage.toLong())
+    val weekLast = weekFirst.plusDays(6)
+    Text(
+        if (weekFirst.month == weekLast.month) weekFirst.format(stripMonthFormat)
+        else "${weekFirst.format(stripShortMonthFormat)} – ${weekLast.format(stripShortMonthFormat)} ${weekLast.year}",
+        modifier = Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    HorizontalPager(state = pager, modifier = Modifier.fillMaxWidth()) { page ->
+        Row(Modifier.fillMaxWidth()) {
+            for (step in 0..6) {
+                val date = first.plusDays(page * 7L + step)
+                val past = date < todayDate
+                val chosen = date == picked
+                val colour = when {
+                    chosen -> MaterialTheme.colorScheme.onPrimary
+                    past -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                    date == todayDate -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.onSurface
+                }
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .padding(horizontal = 1.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (chosen) MaterialTheme.colorScheme.primary else Color.Transparent)
+                        .clickable(enabled = !past) { onPick(date.toString()) }
+                        .padding(vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        date.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, Locale.getDefault()).take(2),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colour,
+                    )
+                    Text(date.dayOfMonth.toString(), style = MaterialTheme.typography.bodyLarge, color = colour)
+                }
+            }
+        }
+    }
+}
 
 /** One line of the edit box: an optional drag handle, a tick box, and the wording, typed straight into. */
 @Composable

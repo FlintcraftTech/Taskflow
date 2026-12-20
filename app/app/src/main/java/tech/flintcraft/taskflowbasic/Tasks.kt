@@ -27,7 +27,9 @@ enum class TaskList(val key: String, val label: String) {
  *
  * Nothing is moved when the day turns over. Instead two dates are stored and the lists are worked
  * out from them each time they are shown:
- *  - [day]: for a task in Tomorrow, the day it becomes a Today task.
+ *  - [day]: the day the user plans to do it, if it has one. The task shows in the list that day
+ *    falls in (see [listForDay]), so it comes closer by itself, and once the day has come it is
+ *    the first day the task is on the Today page. Tasks in Soon and Later may have none.
  *  - [doneDay]: the day it was ticked. A task ticked on an earlier day shows in History.
  * This way the phone and the MCP server can never disagree about whether the day has turned over.
  */
@@ -65,10 +67,19 @@ data class Task(
     /** For a heading row: the id of its project, or null for the Unsorted heading. */
     val headingProject: String? get() = id.removePrefix(HEADING).ifEmpty { null }
 
-    /** The first day this task was on the Today page. A task ticked from Soon or Later has only the day it was ticked. */
+    /** True for the heading of one day's section on the Soon page, or of its "No day" section. */
+    val isDayHeading: Boolean get() = id.startsWith(DAY_HEADING)
+
+    /** For a day's heading row: the day, or null for the "No day" heading. */
+    val headingDay: String? get() = id.removePrefix(DAY_HEADING).ifEmpty { null }
+
+    /**
+     * The first day this task was on the Today page: its day, once that has come. A task ticked
+     * from Soon or Later with no day has only the day it was ticked.
+     */
     val startDay: String?
-        get() = if (list == TaskList.TODAY.key || list == TaskList.TOMORROW.key) {
-            day ?: Instant.ofEpochMilli(createdAt).atZone(ZoneId.systemDefault())
+        get() = day ?: if (list == TaskList.TODAY.key || list == TaskList.TOMORROW.key) {
+            Instant.ofEpochMilli(createdAt).atZone(ZoneId.systemDefault())
                 .toLocalDateTime().minusMinutes(dayStartMinutes.toLong()).toLocalDate().toString()
         } else doneDay
 
@@ -84,9 +95,13 @@ data class Task(
         return date in first..last
     }
 
-    /** The list this task shows in on [today]: a Tomorrow task whose day has come shows in Today. */
+    /**
+     * The list this task shows in on [today]. With a day, that is the list the day falls in, so a
+     * task moves from Later to Soon to Tomorrow to Today by itself. With none, it is the list it
+     * was put in.
+     */
     fun shownIn(today: String): TaskList =
-        if (list == TaskList.TOMORROW.key && day != null && day <= today) TaskList.TODAY
+        if (day != null) listForDay(day, today)
         else TaskList.entries.firstOrNull { it.key == list } ?: TaskList.TODAY
 
     /** True once the task was ticked on a day before [today]. */
@@ -94,6 +109,39 @@ data class Task(
 }
 
 private const val HEADING = "heading:"
+private const val DAY_HEADING = HEADING + "day:"
+
+/** How many days Soon shows, starting from the day after tomorrow. */
+const val SOON_DAYS = 5
+
+/** The days Soon shows on [today]: the five after tomorrow. */
+fun soonDays(today: LocalDate): List<LocalDate> = (2..SOON_DAYS + 1).map { today.plusDays(it.toLong()) }
+
+/**
+ * The list a task planned for [day] shows in on [today]: Today once the day has come, Tomorrow
+ * the day before, Soon for the five days after tomorrow, and Later beyond that.
+ */
+fun listForDay(day: String, today: String): TaskList {
+    if (day <= today) return TaskList.TODAY
+    val from = runCatching { LocalDate.parse(today) }.getOrNull() ?: return TaskList.LATER
+    return when {
+        day == from.plusDays(1).toString() -> TaskList.TOMORROW
+        day <= from.plusDays(SOON_DAYS + 1L).toString() -> TaskList.SOON
+        else -> TaskList.LATER
+    }
+}
+
+/** The row that stands for one day's heading on the Soon page; with no day, the "No day" heading. */
+fun dayHeadingRow(day: String?, title: String) = Task(
+    id = DAY_HEADING + (day ?: ""),
+    title = title,
+    list = TaskList.SOON.key,
+    day = null,
+    done = false,
+    doneDay = null,
+    createdAt = 0L,
+    order = 0.0,
+)
 
 /**
  * One of the user's projects, as stored at users/{uid}/projects/{id}. A project is only a name;
@@ -281,8 +329,10 @@ class TaskStore(uid: String) {
                 if (snapshot != null) onChange(snapshot.documents.firstOrNull()?.getString("doneDay"))
             }
 
-    /** Adds a task and returns the id it was given. */
-    fun add(title: String, list: TaskList, order: Double? = null, project: String? = null): String {
+    /** Adds a task and returns the id it was given. With no [day], it gets the day its list stands for, if any. */
+    fun add(
+        title: String, list: TaskList, order: Double? = null, project: String? = null, day: String? = dayFor(list),
+    ): String {
         val now = System.currentTimeMillis()
         val fresh = tasks.document()
         fresh.set(
@@ -291,7 +341,7 @@ class TaskStore(uid: String) {
                 "order" to (order ?: now.toDouble()),
                 "title" to title,
                 "list" to list.key,
-                "day" to dayFor(list),
+                "day" to day,
                 "done" to false,
                 "doneDay" to null,
                 "createdAt" to now,
@@ -347,11 +397,12 @@ class TaskStore(uid: String) {
     /**
      * Moves [task] to [list], between the two tasks it was dropped between. With neither given
      * (moved from the edit box, or dropped on an empty list) it lands at the bottom. Its
-     * [subtasks] go with it. It keeps its project unless [project] says otherwise.
+     * [subtasks] go with it. It keeps its project unless [project] says otherwise. Its day becomes
+     * the one its new list stands for (none, for Soon and Later) unless [day] says otherwise.
      */
     fun move(
         task: Task, list: TaskList, above: Task? = null, below: Task? = null, subtasks: List<Task> = emptyList(),
-        project: String? = task.project,
+        project: String? = task.project, day: String? = dayFor(list),
     ) {
         val order = orderBetween(above, below) ?: System.currentTimeMillis().toDouble()
         val today = currentDay()
@@ -362,14 +413,40 @@ class TaskStore(uid: String) {
             // It sat undone on Today on earlier days. Those days keep showing it; a fresh task
             // carries on in the new list.
             tasks.document(task.id).update("endDay", today.minusDays(1).toString())
-            val fresh = add(task.title, list, order, project)
+            val fresh = add(task.title, list, order, project, day)
             // The subtasks still to do carry on under the fresh task; ticked ones stay as the record.
             subtasks.filter { !it.done }.forEach { tasks.document(it.id).update("parent", fresh) }
         } else {
             tasks.document(task.id).update(
-                mapOf("list" to list.key, "day" to dayFor(list), "order" to order, "project" to project)
+                mapOf("list" to list.key, "day" to day, "order" to order, "project" to project)
             )
         }
+    }
+
+    /**
+     * Gives [task] the day the user plans to do it, which puts it at the bottom of the list that
+     * day falls in. With no [day], the task stays in the list it is showing in, with no day.
+     */
+    fun setDay(task: Task, day: String?, subtasks: List<Task> = emptyList()) {
+        val today = currentDay().toString()
+        val shown = task.shownIn(today)
+        if (day == null) {
+            tasks.document(task.id).update(mapOf("day" to null, "list" to shown.key))
+            return
+        }
+        val list = listForDay(day, today)
+        // Already on Today: its day stays the first day it was there.
+        if (list == TaskList.TODAY && shown == TaskList.TODAY) return
+        move(task, list, subtasks = subtasks, day = if (list == TaskList.TODAY) today else day)
+    }
+
+    /**
+     * On Soon, puts [task] in the section for [day] (or "No day", with none), between the two
+     * tasks it was dropped between. With neither given it lands at the bottom of the section.
+     */
+    fun placeOnDay(task: Task, day: String?, above: Task?, below: Task?) {
+        val order = orderBetween(above, below) ?: System.currentTimeMillis().toDouble()
+        tasks.document(task.id).update(mapOf("day" to day, "list" to TaskList.SOON.key, "order" to order))
     }
 
     /** Places [task] between the two tasks it was dropped between; either may be missing at an end. */
