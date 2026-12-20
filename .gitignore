@@ -7,3 +7,6 @@ temp/
 # The queue and the spec stay on this computer.
 QUEUE.md
 SPEC.md
+
+# Long detail for queue items.
+queue-attachments/
