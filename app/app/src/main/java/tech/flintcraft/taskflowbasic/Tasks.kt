@@ -53,7 +53,18 @@ data class Task(
      * the parent goes. Only one level: a subtask has no subtasks of its own.
      */
     val parent: String? = null,
+    /**
+     * The id of the project this task belongs to, if any. It is kept wherever the task sits, but
+     * only the Later page shows it, as the section the task is under.
+     */
+    val project: String? = null,
 ) {
+    /** True for a stand-in row that is a project's heading on the Later page, not a real task. */
+    val isHeading: Boolean get() = id.startsWith(HEADING)
+
+    /** For a heading row: the id of its project, or null for the Unsorted heading. */
+    val headingProject: String? get() = id.removePrefix(HEADING).ifEmpty { null }
+
     /** The first day this task was on the Today page. A task ticked from Soon or Later has only the day it was ticked. */
     val startDay: String?
         get() = if (list == TaskList.TODAY.key || list == TaskList.TOMORROW.key) {
@@ -81,6 +92,26 @@ data class Task(
     /** True once the task was ticked on a day before [today]. */
     fun inHistory(today: String): Boolean = done && doneDay != null && doneDay < today
 }
+
+private const val HEADING = "heading:"
+
+/**
+ * One of the user's projects, as stored at users/{uid}/projects/{id}. A project is only a name;
+ * [order] is where it sits among the others, lower is higher up.
+ */
+data class Project(val id: String, val name: String, val order: Double)
+
+/** The row that stands for [project]'s heading on the Later page; with no project, the Unsorted heading. */
+fun headingRow(project: Project?) = Task(
+    id = HEADING + (project?.id ?: ""),
+    title = project?.name ?: "Unsorted",
+    list = TaskList.LATER.key,
+    day = null,
+    done = false,
+    doneDay = null,
+    createdAt = 0L,
+    order = 0.0,
+)
 
 /**
  * One subtask line in the edit box. [key] tells the lines apart while they are being edited;
@@ -163,7 +194,53 @@ class TaskStore(uid: String) {
             createdAt = createdAt,
             endDay = doc.getString("endDay"),
             parent = doc.getString("parent"),
+            project = doc.getString("project"),
         )
+    }
+
+    private val projects: CollectionReference =
+        Firebase.firestore.collection("users").document(uid).collection("projects")
+
+    /** Calls [onChange] with the projects in the user's order, now and after every change. */
+    fun listenProjects(onChange: (List<Project>) -> Unit): ListenerRegistration =
+        projects.addSnapshotListener { snapshot, _ ->
+            if (snapshot == null) return@addSnapshotListener
+            onChange(
+                snapshot.documents
+                    .map { Project(it.id, it.getString("name") ?: "", it.getDouble("order") ?: 0.0) }
+                    .sortedBy { it.order }
+            )
+        }
+
+    /** Adds a project at the bottom of the list. */
+    fun addProject(name: String) {
+        val now = System.currentTimeMillis()
+        projects.add(mapOf("name" to name, "order" to now.toDouble(), "createdAt" to now))
+    }
+
+    fun renameProject(project: Project, name: String) {
+        projects.document(project.id).update("name", name)
+    }
+
+    /** Swaps [project] with [other], the project just above or below it. */
+    fun swapProjects(project: Project, other: Project) {
+        projects.document(project.id).update("order", other.order)
+        projects.document(other.id).update("order", project.order)
+    }
+
+    /** Deletes [project]. Its tasks, given in [under], are kept and become unsorted. */
+    fun deleteProject(project: Project, under: List<Task>) {
+        under.forEach { tasks.document(it.id).update("project", null) }
+        projects.document(project.id).delete()
+    }
+
+    /**
+     * Puts [task] in [project]'s section of Later (or Unsorted, with none), between the two tasks
+     * it was dropped between. With neither given it lands at the bottom of the section.
+     */
+    fun place(task: Task, project: String?, above: Task?, below: Task?) {
+        val order = orderBetween(above, below) ?: System.currentTimeMillis().toDouble()
+        tasks.document(task.id).update(mapOf("project" to project, "order" to order))
     }
 
     private fun Query.listenTasks(onChange: (List<Task>) -> Unit): ListenerRegistration =
@@ -205,11 +282,12 @@ class TaskStore(uid: String) {
             }
 
     /** Adds a task and returns the id it was given. */
-    fun add(title: String, list: TaskList, order: Double? = null): String {
+    fun add(title: String, list: TaskList, order: Double? = null, project: String? = null): String {
         val now = System.currentTimeMillis()
         val fresh = tasks.document()
         fresh.set(
             mapOf(
+                "project" to project,
                 "order" to (order ?: now.toDouble()),
                 "title" to title,
                 "list" to list.key,
@@ -269,9 +347,12 @@ class TaskStore(uid: String) {
     /**
      * Moves [task] to [list], between the two tasks it was dropped between. With neither given
      * (moved from the edit box, or dropped on an empty list) it lands at the bottom. Its
-     * [subtasks] go with it.
+     * [subtasks] go with it. It keeps its project unless [project] says otherwise.
      */
-    fun move(task: Task, list: TaskList, above: Task? = null, below: Task? = null, subtasks: List<Task> = emptyList()) {
+    fun move(
+        task: Task, list: TaskList, above: Task? = null, below: Task? = null, subtasks: List<Task> = emptyList(),
+        project: String? = task.project,
+    ) {
         val order = orderBetween(above, below) ?: System.currentTimeMillis().toDouble()
         val today = currentDay()
         val first = task.startDay
@@ -281,11 +362,13 @@ class TaskStore(uid: String) {
             // It sat undone on Today on earlier days. Those days keep showing it; a fresh task
             // carries on in the new list.
             tasks.document(task.id).update("endDay", today.minusDays(1).toString())
-            val fresh = add(task.title, list, order)
+            val fresh = add(task.title, list, order, project)
             // The subtasks still to do carry on under the fresh task; ticked ones stay as the record.
             subtasks.filter { !it.done }.forEach { tasks.document(it.id).update("parent", fresh) }
         } else {
-            tasks.document(task.id).update(mapOf("list" to list.key, "day" to dayFor(list), "order" to order))
+            tasks.document(task.id).update(
+                mapOf("list" to list.key, "day" to dayFor(list), "order" to order, "project" to project)
+            )
         }
     }
 
@@ -295,7 +378,14 @@ class TaskStore(uid: String) {
         tasks.document(task.id).update("order", order)
     }
 
-    private fun orderBetween(above: Task?, below: Task?): Double? = when {
+    private fun orderBetween(over: Task?, under: Task?): Double? {
+        // A project's heading is not a task, so it has no place in the order to go by.
+        val above = over?.takeIf { !it.isHeading }
+        val below = under?.takeIf { !it.isHeading }
+        return orderBetween2(above, below)
+    }
+
+    private fun orderBetween2(above: Task?, below: Task?): Double? = when {
         above != null && below != null -> (above.order + below.order) / 2
         above != null -> above.order + 1000.0
         below != null -> below.order - 1000.0

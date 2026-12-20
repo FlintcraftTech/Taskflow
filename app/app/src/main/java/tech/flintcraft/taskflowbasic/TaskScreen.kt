@@ -239,7 +239,19 @@ fun TaskScreen(user: FirebaseUser) {
         }
     }
 
+    // The user's projects, in their order. Only the Later page shows them.
+    var projects by remember { mutableStateOf(emptyList<Project>()) }
+    DisposableEffect(store) {
+        val registration = store.listenProjects { projects = it }
+        onDispose { registration.remove() }
+    }
+    val projectIds = projects.map { it.id }.toSet()
+
     var adding by remember { mutableStateOf<TaskList?>(null) }
+    // The project a new task is being added to, when the + on a project's heading was pressed.
+    var addingTo by remember { mutableStateOf<Project?>(null) }
+    var newProject by remember { mutableStateOf(false) }
+    var editingProject by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<String?>(null) }
     // The subtask that was tapped to open the edit box, if it was opened that way.
     var editingFocus by remember { mutableStateOf<String?>(null) }
@@ -265,6 +277,21 @@ fun TaskScreen(user: FirebaseUser) {
     }
     fun openIn(list: TaskList) =
         tasks.filter { it.parent == null && !it.done && it.endDay == null && it.shownIn(todayKey) == list }
+    // The rows of a list, top to bottom. Once there are projects, Later is split into a section
+    // for each, in the user's order, then Unsorted for tasks with no project. Each section starts
+    // with a heading row, which is not a task.
+    fun rowsIn(list: TaskList): List<Task> {
+        val open = openIn(list)
+        if (list != TaskList.LATER || projects.isEmpty()) return open
+        return projects.flatMap { project -> listOf(headingRow(project)) + open.filter { it.project == project.id } } +
+            headingRow(null) + open.filter { it.project !in projectIds }
+    }
+    // The project of the section a task lands in when dropped under [above] on Later.
+    fun sectionUnder(above: Task?): String? = when {
+        above == null -> projects.firstOrNull()?.id
+        above.isHeading -> above.headingProject
+        else -> above.project?.takeIf { it in projectIds }
+    }
     // The tasks with a row of their own on one of the four lists: their subtasks show under them.
     val openIds = tasks.filter { it.parent == null && !it.done && it.endDay == null }.map { it.id }.toSet()
     // How many of these rows sit above the finger: the place a dropped task goes in at.
@@ -316,7 +343,7 @@ fun TaskScreen(user: FirebaseUser) {
             },
             floatingActionButton = {
                 if (page is Page.Slot) {
-                    FloatingActionButton(onClick = { adding = page.list }) {
+                    FloatingActionButton(onClick = { addingTo = null; adding = page.list }) {
                         Text("+", style = MaterialTheme.typography.headlineMedium)
                     }
                 }
@@ -387,11 +414,26 @@ fun TaskScreen(user: FirebaseUser) {
                     )
                     is Page.Slot -> SlotPage(
                         list = shown.list,
-                        open = openIn(shown.list),
+                        open = rowsIn(shown.list),
                         middles = middles,
                         // Only the page a task has been carried onto shows where it would land.
                         insertAt = held?.takeIf { it.originPage != index && pagerState.currentPage == index }
-                            ?.let { landingIndex(openIn(shown.list), it.finger.y) },
+                            ?.let { landingIndex(rowsIn(shown.list), it.finger.y) },
+                        heading = { row ->
+                            val project = projects.firstOrNull { it.id == row.headingProject }
+                            ProjectHeading(
+                                name = row.title,
+                                onClick = project?.let { { editingProject = it.id } },
+                                onAdd = project?.let { { addingTo = it; adding = TaskList.LATER } },
+                            )
+                        },
+                        footer = {
+                            if (shown.list == TaskList.LATER) {
+                                TextButton(onClick = { newProject = true }, modifier = Modifier.padding(horizontal = 4.dp)) {
+                                    Text("New project")
+                                }
+                            }
+                        },
                         // Everything ticked today, from any list, gathers in one tray on Today.
                         // A subtask ticked today stays under its parent while the parent is still to do.
                         completed = if (shown.list == TaskList.TODAY) {
@@ -417,13 +459,20 @@ fun TaskScreen(user: FirebaseUser) {
                             val landed = pages.getOrNull(pagerState.targetPage)
                             if (landed is Page.Slot && landed.list != shown.list) {
                                 // It lands between the two rows the finger was between.
-                                val rows = openIn(landed.list)
+                                val rows = rowsIn(landed.list)
                                 val at = landingIndex(rows, held?.finger?.y)
+                                val over = rows.getOrNull(at - 1)
                                 store.move(
-                                    task, landed.list, rows.getOrNull(at - 1), rows.getOrNull(at),
+                                    task, landed.list, over, rows.getOrNull(at),
                                     subtasks[task.id].orEmpty(),
+                                    // Dropped on Later, it joins the project whose section it lands in.
+                                    project = if (landed.list == TaskList.LATER && projects.isNotEmpty()) sectionUnder(over) else task.project,
                                 )
-                            } else if (moved) store.reorder(task, above, below)
+                            } else if (moved) {
+                                if (shown.list == TaskList.LATER && projects.isNotEmpty()) {
+                                    store.place(task, sectionUnder(above), above, below)
+                                } else store.reorder(task, above, below)
+                            }
                             held = null
                         },
                         onCancel = { held = null },
@@ -460,7 +509,28 @@ fun TaskScreen(user: FirebaseUser) {
     }
 
     adding?.let { list ->
-        AddDialog(heading = "New task for ${list.label}", onAdd = { store.add(it, list) }, onClose = { adding = null })
+        val into = addingTo
+        AddDialog(
+            heading = "New task for ${into?.name ?: list.label}",
+            onAdd = { store.add(it, list, project = into?.id) },
+            onClose = { adding = null },
+        )
+    }
+    if (newProject) {
+        AddDialog(heading = "New project", onAdd = { store.addProject(it) }, onClose = { newProject = false })
+    }
+    projects.firstOrNull { it.id == editingProject }?.let { project ->
+        val at = projects.indexOf(project)
+        key(project.id) {
+            ProjectDialog(
+                project = project,
+                onRename = { store.renameProject(project, it) },
+                onUp = projects.getOrNull(at - 1)?.let { other -> { store.swapProjects(project, other) } },
+                onDown = projects.getOrNull(at + 1)?.let { other -> { store.swapProjects(project, other) } },
+                onDelete = { store.deleteProject(project, tasks.filter { it.project == project.id }) },
+                onClose = { editingProject = null },
+            )
+        }
     }
     tasks.firstOrNull { it.id == editing }?.let { task ->
         key(task.id) {
@@ -588,8 +658,13 @@ private fun SlotPage(
     onDrag: (Offset) -> Unit,
     onDrop: (Task, Task?, Task?, Boolean) -> Unit,
     onCancel: () -> Unit,
+    // Draws a project's heading row, on Later.
+    heading: @Composable (Task) -> Unit = {},
+    // Drawn under the tasks: on Later, the way to add a project.
+    footer: @Composable () -> Unit = {},
 ) {
-    if (open.isEmpty() && completed.isEmpty()) {
+    // Later is never just a message, because the way to add a project sits on it.
+    if (open.isEmpty() && completed.isEmpty() && list != TaskList.LATER) {
         Quiet(
             when (list) {
                 TaskList.TODAY -> "Nothing on today."
@@ -601,16 +676,29 @@ private fun SlotPage(
         return
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        DraggableTasks(open, rearranging, middles, insertAt, onPickUp, onDrag, onDrop, onCancel) { task ->
-            TaskRow(task, completed = false, onTick = { onTick(task, it) }, onClick = { onClick(task) })
-            // Its subtasks sit under it, set in from the left, and are carried along when it is dragged.
-            subtasksOf(task).forEach { sub ->
-                key(sub.id) {
-                    TaskRow(sub, completed = sub.done, onTick = { onTick(sub, it) }, onClick = { onClick(sub) }, indent = true)
+        if (open.isEmpty() && completed.isEmpty()) {
+            Text(
+                text = "Nothing parked for later.",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(16.dp),
+            )
+        }
+        DraggableTasks(open, rearranging, middles, insertAt, onPickUp, onDrag, onDrop, onCancel, fixed = { it.isHeading }) { task ->
+            if (task.isHeading) {
+                heading(task)
+            } else {
+                TaskRow(task, completed = false, onTick = { onTick(task, it) }, onClick = { onClick(task) })
+                // Its subtasks sit under it, set in from the left, and are carried along when it is dragged.
+                subtasksOf(task).forEach { sub ->
+                    key(sub.id) {
+                        TaskRow(sub, completed = sub.done, onTick = { onTick(sub, it) }, onClick = { onClick(sub) }, indent = true)
+                    }
                 }
             }
             HorizontalDivider()
         }
+        footer()
         if (completed.isNotEmpty()) {
             Text(
                 text = "Completed",
@@ -780,6 +868,77 @@ private fun TaskRow(
             )
         }
     }
+}
+
+/**
+ * The heading of a project's section on Later. Tapping the name opens the project; the + adds a
+ * task straight into it. The Unsorted heading has neither.
+ */
+@Composable
+private fun ProjectHeading(name: String, onClick: (() -> Unit)?, onAdd: (() -> Unit)?) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = name,
+            style = MaterialTheme.typography.titleMedium,
+            color = if (onClick != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f)
+                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+                .padding(vertical = 14.dp),
+        )
+        if (onAdd != null) {
+            Box(Modifier.size(48.dp).clickable(onClick = onAdd), contentAlignment = Alignment.Center) {
+                Text("+", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+}
+
+/** A project's own box: rename it, move it up or down among the projects, or delete it. */
+@Composable
+private fun ProjectDialog(
+    project: Project,
+    onRename: (String) -> Unit,
+    onUp: (() -> Unit)?,
+    onDown: (() -> Unit)?,
+    onDelete: () -> Unit,
+    onClose: () -> Unit,
+) {
+    var text by remember { mutableStateOf(project.name) }
+    fun save() {
+        val name = text.trim()
+        if (name.isNotEmpty() && name != project.name) onRename(name)
+        onClose()
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Project") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Sentences,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { save() }),
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(onClick = { onUp?.invoke() }, enabled = onUp != null) { Text("Move up") }
+                    TextButton(onClick = { onDown?.invoke() }, enabled = onDown != null) { Text("Move down") }
+                }
+                // Its tasks are kept: they go to Unsorted.
+                TextButton(onClick = { onDelete(); onClose() }) { Text("Delete project, keep its tasks") }
+            }
+        },
+        confirmButton = { TextButton(onClick = { save() }) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+    )
 }
 
 /** An empty page, stated as a plain fact rather than a prompt to do something. */

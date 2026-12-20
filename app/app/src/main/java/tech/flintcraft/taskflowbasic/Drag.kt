@@ -58,6 +58,8 @@ fun DraggableTasks(
     // The rows left above and below the task where it was let go, and whether it changed place.
     onDrop: (task: Task, above: Task?, below: Task?, moved: Boolean) -> Unit,
     onCancel: () -> Unit,
+    // Rows that stay put and cannot be picked up, such as a project's heading. Other rows can be dragged past them.
+    fixed: (Task) -> Boolean = { false },
     row: @Composable (Task) -> Unit,
 ) {
     // The order shown while a drag is under way, as task ids. Null means "as saved".
@@ -90,6 +92,7 @@ fun DraggableTasks(
             val id = task.id
             if (insertAt == position) LandingLine()
             key(id) {
+                val pinned = fixed(task)
                 Column(
                     modifier = Modifier
                         .onGloballyPositioned {
@@ -99,7 +102,8 @@ fun DraggableTasks(
                             middles[id] = it.positionInWindow().y + it.size.height / 2f
                         }
                         .alpha(if (heldId == id) 0f else 1f)
-                        .pointerInput(id) {
+                        .pointerInput(id, pinned) {
+                            if (pinned) return@pointerInput
                             detectDragGesturesAfterLongPress(
                                 onDragStart = { start ->
                                     val held = currentTasks.firstOrNull { it.id == id }
